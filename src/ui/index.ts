@@ -19,6 +19,7 @@ export * from './lathePanel';
 export * from './menus';
 export * from './mirrorPanel';
 export * from './mtlPrompt';
+export * from './exportDialog';
 export * from './knifePanel';
 export * from './booleanPanel';
 export * from './cheatSheet';

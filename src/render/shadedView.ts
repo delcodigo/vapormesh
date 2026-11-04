@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { paletteColor01, type IndexedImage, type Palette, type Surface } from '@/core';
 import type { ModelerState } from '@/modeler';
-import { buildSurfaceBuffers } from './shading';
+import { buildSurfaceBuffers, faceNormals } from './shading';
 import { lightDirection, type LightSettings } from './retro';
 
 /** One distant light (set in the Retro panel; Layout will bring real ones), plus ambient. */
@@ -99,8 +99,8 @@ export class ShadedView {
       m.uniforms.uLight!.value.set(x, y, z);
       m.uniforms.uLit!.value = this.light.enabled;
     }
-    if (this.built === this.state.version) return;
-    this.built = this.state.version;
+    if (this.built === this.state.modelVersion) return;
+    this.built = this.state.modelVersion;
     for (const child of [...this.group.children]) {
       this.group.remove(child);
       const m = child as THREE.Mesh;
@@ -111,8 +111,9 @@ export class ShadedView {
     const used = new Set<string>();
     for (const [layerIndex, layer] of this.state.layers.entries()) {
       if (this.state.isLayerHidden(layerIndex)) continue;
+      const faces = faceNormals(layer);
       layer.surfaces.forEach((surface, index) => {
-        const { positions, normals, uvs } = buildSurfaceBuffers(layer, index);
+        const { positions, normals, uvs } = buildSurfaceBuffers(layer, index, faces);
         if (positions.length === 0) return;
         const geo = new THREE.BufferGeometry();
         geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));

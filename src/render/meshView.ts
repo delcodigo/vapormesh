@@ -5,66 +5,116 @@ import { THEME } from '@/theme';
 
 const { wire: EDGE, point: POINT, selected: SELECTED, selectedFill: SELECTED_FILL } = THEME;
 
+/** A key for the edge between two points that is the same whichever way round it is written. */
+const edgeKey = (a: number, b: number, count: number) => (a < b ? a * count + b : b * count + a);
+
 /** Each edge once, as line-segment positions. */
 function uniqueEdges(mesh: Mesh): number[] {
-  const seen = new Set<string>();
+  const seen = new Set<number>();
   const out: number[] = [];
+  const count = mesh.points.length;
   mesh.polygons.forEach(({ points }, pi) => {
     if (mesh.hidden.has(pi)) return;
     points.forEach((a, i) => {
       const b = points[(i + 1) % points.length]!;
-      const key = a < b ? `${a}_${b}` : `${b}_${a}`;
+      const key = edgeKey(a, b, count);
       if (seen.has(key)) return;
       seen.add(key);
-      out.push(...mesh.points[a]!, ...mesh.points[b]!);
+      pushSegment(out, mesh, a, b);
     });
   });
   return out;
 }
 
-/** The visible polygons as a triangle fan each, for filling the depth buffer. */
-function fanPositions(mesh: Mesh): number[] {
-  const out: number[] = [];
-  mesh.polygons.forEach(({ points }, pi) => {
-    if (mesh.hidden.has(pi)) return;
-    for (let i = 1; i < points.length - 1; i++) out.push(...mesh.points[points[0]!]!, ...mesh.points[points[i]!]!, ...mesh.points[points[i + 1]!]!);
-  });
-  return out;
+function pushSegment(out: number[], mesh: Mesh, a: number, b: number): void {
+  const p = mesh.points[a]!;
+  const q = mesh.points[b]!;
+  out.push(p[0], p[1], p[2], q[0], q[1], q[2]);
 }
 
-/** Draws a ModelerState's mesh as wireframe + points + selection highlight. One instance per viewport. */
-export class MeshView {
-  readonly group = new THREE.Group();
+function pushPoint(out: number[], mesh: Mesh, a: number): void {
+  const p = mesh.points[a]!;
+  out.push(p[0], p[1], p[2]);
+}
+
+/** The visible polygons as a triangle fan each, for filling the depth buffer. */
+function fanPositions(mesh: Mesh, out: number[]): void {
+  mesh.polygons.forEach(({ points }, pi) => {
+    if (mesh.hidden.has(pi)) return;
+    for (let i = 1; i < points.length - 1; i++) {
+      pushPoint(out, mesh, points[0]!);
+      pushPoint(out, mesh, points[i]!);
+      pushPoint(out, mesh, points[i + 1]!);
+    }
+  });
+}
+
+type PartKind = 'mesh' | 'lines' | 'points';
+interface Part {
+  kind: PartKind;
+  geometry: THREE.BufferGeometry;
+  material: THREE.Material;
+  order: number;
+}
+
+/**
+ * The wireframe, points and selection highlight of the model as geometry, built once and shared by every viewport's
+ * MeshView (each puts the same geometry and materials in its own scene), instead of once per viewport.
+ */
+export class MeshParts {
+  parts: Part[] = [];
   private built = '';
-  /** Lines and points behind a polygon are not drawn. */
-  private occlude = false;
 
   constructor(private state: ModelerState) {}
 
   /** Rebuild if the state or the `occlude` choice changed since the last call. With `occlude`, only what the model does not cover is drawn. */
-  update(occlude = false): void {
+  update(occlude: boolean): Part[] {
     const key = `${this.state.version}|${occlude}`;
-    if (this.built === key) return;
+    if (this.built === key) return this.parts;
     this.built = key;
-    this.occlude = occlude;
-    this.clear();
+    this.dispose();
+    const parts: Part[] = [];
+    const lines = (pos: number[], color: number, order: number) => {
+      if (!pos.length) return;
+      const geometry = new THREE.BufferGeometry();
+      geometry.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+      parts.push({ kind: 'lines', geometry, material: new THREE.LineBasicMaterial({ color, depthTest: occlude }), order });
+    };
+    const points = (pos: number[], color: number, size: number, order: number) => {
+      if (!pos.length) return;
+      const geometry = new THREE.BufferGeometry();
+      geometry.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+      parts.push({ kind: 'points', geometry, material: new THREE.PointsMaterial({ color, size, sizeAttenuation: false, depthTest: occlude }), order });
+    };
 
     const { mesh, mode, selectedPoints, selectedPolygons } = this.state;
     if (occlude) {
+      // Invisible geometry that only writes depth, pushed back a little so edges lying on a surface still show.
       const hull: number[] = [];
       this.state.layers.forEach((layer, i) => {
-        if (i === this.state.activeLayer || !this.state.isLayerHidden(i)) hull.push(...fanPositions(layer));
+        if (i === this.state.activeLayer || !this.state.isLayerHidden(i)) fanPositions(layer, hull);
       });
-      this.addHull(hull);
+      if (hull.length) {
+        const geometry = new THREE.BufferGeometry();
+        geometry.setAttribute('position', new THREE.Float32BufferAttribute(hull, 3));
+        const material = new THREE.MeshBasicMaterial({
+          colorWrite: false,
+          side: THREE.DoubleSide,
+          polygonOffset: true,
+          polygonOffsetFactor: 1,
+          polygonOffsetUnits: 1,
+        });
+        parts.push({ kind: 'mesh', geometry, material, order: -1 });
+      }
     }
     this.state.layers.forEach((layer, i) => {
-      if (i !== this.state.activeLayer && !this.state.isLayerHidden(i)) this.addLines(uniqueEdges(layer), THEME.backgroundWire, 0);
+      if (i !== this.state.activeLayer && !this.state.isLayerHidden(i)) lines(uniqueEdges(layer), THEME.backgroundWire, 0);
     });
-    const edges = new Set<string>();
+    const edges = new Set<number>();
     const edgePos: number[] = [];
     const selEdgePos: number[] = [];
     const fillPos: number[] = [];
-    const seg = (out: number[], a: number, b: number) => out.push(...mesh.points[a]!, ...mesh.points[b]!);
+    const count = mesh.points.length;
 
     mesh.polygons.forEach((poly, pi) => {
       if (mesh.hidden.has(pi)) return;
@@ -73,40 +123,42 @@ export class MeshView {
       for (let i = 0; i < ids.length; i++) {
         const a = ids[i]!;
         const b = ids[(i + 1) % ids.length]!;
-        const key = a < b ? `${a}_${b}` : `${b}_${a}`;
-        if (selected) seg(selEdgePos, a, b);
-        if (!edges.has(key)) {
-          edges.add(key);
-          seg(edgePos, a, b);
+        const edge = edgeKey(a, b, count);
+        if (selected) pushSegment(selEdgePos, mesh, a, b);
+        if (!edges.has(edge)) {
+          edges.add(edge);
+          pushSegment(edgePos, mesh, a, b);
         }
       }
       if (selected) {
         for (let i = 1; i < ids.length - 1; i++) {
-          fillPos.push(...mesh.points[ids[0]!]!, ...mesh.points[ids[i]!]!, ...mesh.points[ids[i + 1]!]!);
+          pushPoint(fillPos, mesh, ids[0]!);
+          pushPoint(fillPos, mesh, ids[i]!);
+          pushPoint(fillPos, mesh, ids[i + 1]!);
         }
       }
     });
 
     if (fillPos.length) {
-      const geo = new THREE.BufferGeometry();
-      geo.setAttribute('position', new THREE.Float32BufferAttribute(fillPos, 3));
-      const mat = new THREE.MeshBasicMaterial({
+      const geometry = new THREE.BufferGeometry();
+      geometry.setAttribute('position', new THREE.Float32BufferAttribute(fillPos, 3));
+      const material = new THREE.MeshBasicMaterial({
         color: SELECTED_FILL,
         transparent: true,
         opacity: 0.28,
         side: THREE.DoubleSide,
-        depthTest: this.occlude,
+        depthTest: occlude,
       });
-      this.add(new THREE.Mesh(geo, mat), 1);
+      parts.push({ kind: 'mesh', geometry, material, order: 1 });
     }
-    this.addLines(edgePos, EDGE, 2);
-    this.addLines(selEdgePos, SELECTED, 3);
+    lines(edgePos, EDGE, 2);
+    lines(selEdgePos, SELECTED, 3);
 
     const { activeTool, numericOp } = this.state;
     const usesPivot = (t: string | null) => t === 'rotate' || t === 'size';
     if (usesPivot(activeTool) || usesPivot(numericOp)) {
       const pivot = this.state.pivot();
-      if (pivot) this.addPoints([...pivot], THEME.pivot, 11, 6);
+      if (pivot) points([...pivot], THEME.pivot, 11, 6);
     }
 
     if (mode === 'points') {
@@ -114,54 +166,45 @@ export class MeshView {
       const sel: number[] = [];
       const hidden = mesh.hiddenPoints();
       mesh.points.forEach((p, i) => {
-        if (!hidden.has(i)) (selectedPoints.has(i) ? sel : all).push(...p);
+        if (!hidden.has(i)) (selectedPoints.has(i) ? sel : all).push(p[0], p[1], p[2]);
       });
-      this.addPoints(all, POINT, 4, 4);
-      this.addPoints(sel, SELECTED, 8, 5);
+      points(all, POINT, 4, 4);
+      points(sel, SELECTED, 8, 5);
     }
+    this.parts = parts;
+    return parts;
   }
 
-  private clear(): void {
-    for (const child of [...this.group.children]) {
-      this.group.remove(child);
-      const obj = child as THREE.Mesh;
-      obj.geometry.dispose();
-      (obj.material as THREE.Material).dispose();
+  private dispose(): void {
+    for (const { geometry, material } of this.parts) {
+      geometry.dispose();
+      material.dispose();
     }
+    this.parts = [];
   }
+}
 
-  private add(obj: THREE.Object3D, order: number): void {
-    obj.renderOrder = order;
-    this.group.add(obj);
-  }
+/** Draws a ModelerState's mesh as wireframe + points + selection highlight. One instance per viewport. */
+export class MeshView {
+  readonly group = new THREE.Group();
+  private built: Part[] | null = null;
 
-  /** Invisible geometry that only writes depth, pushed back a little so edges lying on a surface still show. */
-  private addHull(pos: number[]): void {
-    if (!pos.length) return;
-    const geo = new THREE.BufferGeometry();
-    geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
-    const mat = new THREE.MeshBasicMaterial({
-      colorWrite: false,
-      side: THREE.DoubleSide,
-      polygonOffset: true,
-      polygonOffsetFactor: 1,
-      polygonOffsetUnits: 1,
-    });
-    this.add(new THREE.Mesh(geo, mat), -1);
-  }
+  constructor(
+    state: ModelerState,
+    private shared: MeshParts = new MeshParts(state),
+  ) {}
 
-  private addLines(pos: number[], color: number, order: number): void {
-    if (!pos.length) return;
-    const geo = new THREE.BufferGeometry();
-    geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
-    this.add(new THREE.LineSegments(geo, new THREE.LineBasicMaterial({ color, depthTest: this.occlude })), order);
-  }
-
-  private addPoints(pos: number[], color: number, size: number, order: number): void {
-    if (!pos.length) return;
-    const geo = new THREE.BufferGeometry();
-    geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
-    const mat = new THREE.PointsMaterial({ color, size, sizeAttenuation: false, depthTest: this.occlude });
-    this.add(new THREE.Points(geo, mat), order);
+  /** Show the current parts, replacing the ones shown before if the model changed. */
+  update(occlude = false): void {
+    const parts = this.shared.update(occlude);
+    if (parts === this.built) return;
+    this.built = parts;
+    this.group.clear(); // the geometry and materials belong to MeshParts: only the objects are ours
+    for (const { kind, geometry, material, order } of parts) {
+      const obj =
+        kind === 'mesh' ? new THREE.Mesh(geometry, material) : kind === 'lines' ? new THREE.LineSegments(geometry, material) : new THREE.Points(geometry, material);
+      obj.renderOrder = order;
+      this.group.add(obj);
+    }
   }
 }

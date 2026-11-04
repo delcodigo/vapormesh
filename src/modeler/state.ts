@@ -47,6 +47,8 @@ export class ModelerState {
   readonly selectedPolygons = new Set<number>();
   /** Bumped on every change so views know when to rebuild. */
   version = 0;
+  /** Like `version`, but not bumped by changes that only touch the selection or the tool: what the solid view depends on. */
+  modelVersion = 0;
 
   private listeners = new Set<() => void>();
 
@@ -114,9 +116,10 @@ export class ModelerState {
     return () => this.listeners.delete(fn);
   }
 
-  /** Call after mutating mesh or selection. */
-  changed(): void {
+  /** Call after mutating mesh or selection. Pass `selectionOnly` when nothing the solid view shows changed. */
+  changed(selectionOnly = false): void {
     this.version++;
+    if (!selectionOnly) this.modelVersion++;
     for (const fn of this.listeners) fn();
   }
 
@@ -132,7 +135,7 @@ export class ModelerState {
   setTool(tool: ToolName | null): void {
     if (tool === this.activeTool) return;
     this.activeTool = tool;
-    this.changed();
+    this.changed(true);
   }
 
   setPivot(pivot: Vec3 | null): void {
@@ -199,7 +202,7 @@ export class ModelerState {
   setMode(mode: SelectMode): void {
     if (mode === this.mode) return;
     this.mode = mode;
-    this.changed();
+    this.changed(true);
   }
 
   get selection(): Set<number> {
@@ -215,7 +218,7 @@ export class ModelerState {
     } else if (id !== null) {
       if (!sel.delete(id)) sel.add(id);
     }
-    this.changed();
+    this.changed(true);
   }
 
   /** Apply a set of ids (e.g. from a box select) to the current mode's selection. */
@@ -226,7 +229,7 @@ export class ModelerState {
       if (op === 'remove') sel.delete(id);
       else sel.add(id);
     }
-    this.changed();
+    this.changed(true);
   }
 
   /** Everything of the current mode that is not hidden. */

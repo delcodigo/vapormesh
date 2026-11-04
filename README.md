@@ -46,13 +46,15 @@ view to place the axis: the shape follows the pointer. The options set the axis 
 **Hiding.** Hidden polygons are not drawn, picked or selected, and edits that act on "everything" skip them where they can; hiding is
 display state, so it is not saved and any edit that renumbers polygons shows them again. Hidden **layers** are not drawn in any view.
 Shift-click a layer square (top right) to hide or show it; only a background layer can be hidden, and going to a hidden layer shows it.
-Which layers are hidden is saved in the project. OBJ export still writes every layer.
+Which layers are hidden is saved in the project.
+
+**Export OBJ** asks what to write, starting with the file name (the `.obj` refers to the `.mtl` by it, so name it here rather than renaming files afterwards). *What*: all layers, visible layers, the active layer, the selection of the active layer (selected polygons, or in Point mode the polygons whose points are all selected), or any layers you tick; optionally leaving out hidden polygons. *Geometry*: one object or one per layer, triangulated, and a scale. *Surfaces*: UVs, materials (`.mtl`) and texture images (`.png`, only those the written surfaces use, named in the `.mtl` with `map_Kd`; colour 0 is see-through for Transparent surfaces). The dialog remembers its choices until the page is closed.
 
 New, Load, Save, Import OBJ and Export OBJ are in the **File** menu in the menu bar (`Ctrl+O` and `Ctrl+S` still work).
 
 **OBJ** keeps points shared, n-gons, UVs and one material per surface: its colour and shininess, smoothing (the OBJ's own `s` lines) and the rest of the surface settings (diffuse, luminosity, smoothing angle, double-sided, texture name), which go in a `# vapormesh` comment in the `.mtl` that other tools skip. Each layer is an object: exporting writes
 `name.obj` and `name.mtl`; importing puts each object into an empty layer, and picks up colours from the `.mtl`: select both files together (Ctrl-click), or pick just the `.obj` and the app asks
-for the `.mtl` it names, since a web page cannot open it by itself. Without it, surfaces come in uncoloured. Texture images are not written, since an OBJ can only point at an image file; glTF export, later, will carry them. From other tools, `s` groups become smooth surfaces and the `.mtl` colour is matched to your palette. Choosing a tool with its key shows its tab, and the last tab is remembered.
+for the `.mtl` it names, since a web page cannot open it by itself. Without it, surfaces come in uncoloured. Texture images can be written as `.png` files beside the OBJ (see **Export OBJ** below); glTF export, later, will carry them inside the file. From other tools, `s` groups become smooth surfaces and the `.mtl` colour is matched to your palette. Choosing a tool with its key shows its tab, and the last tab is remembered.
 
 ## Keys
 

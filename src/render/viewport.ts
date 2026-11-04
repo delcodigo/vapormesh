@@ -94,6 +94,8 @@ export class Viewport implements Projector {
 
   private grid: THREE.LineSegments | null = null;
   private dirty = true;
+  /** Something drawn changed since the last render; with nothing stale, render() does nothing. */
+  private stale = true;
   private width = 0;
   private height = 0;
 
@@ -122,10 +124,17 @@ export class Viewport implements Projector {
     this.width = w;
     this.height = h;
     this.renderer.setSize(w, h, false);
-    this.dirty = true;
+    this.dirty = this.stale = true;
+  }
+
+  /** Draw again at the next render(): the scene or the settings changed. */
+  invalidate(): void {
+    this.stale = true;
   }
 
   render(): void {
+    if (!this.stale) return;
+    this.stale = false;
     if (this.dirty) {
       this.updateCamera();
       this.rebuildGrid();
@@ -157,7 +166,7 @@ export class Viewport implements Projector {
     if (!this.isOrtho || side === this.side) return;
     this.side = side;
     this.camera.up.set(...ORTHO[side].up);
-    this.dirty = true;
+    this.dirty = this.stale = true;
   }
 
   get isOrtho(): boolean {
@@ -212,7 +221,7 @@ export class Viewport implements Projector {
     this.radius = v.radius;
     this.theta = v.theta;
     this.phi = v.phi;
-    this.dirty = true;
+    this.dirty = this.stale = true;
   }
 
   resetView(): void {
@@ -332,7 +341,7 @@ export class Viewport implements Projector {
     this.scene.add(mesh);
     const aspect = image.width / Math.max(image.height, 1);
     this.reference = { mesh, aspect, x: 0, y: 0, width: this.orthoSize * 0.8 * aspect };
-    this.dirty = true;
+    this.dirty = this.stale = true;
   }
 
   /** The reference image's placement in view units: offset right and up from the world origin, and width. Null if there is none. */
@@ -351,7 +360,7 @@ export class Viewport implements Projector {
     if (change.width !== undefined && Number.isFinite(change.width) && change.width > 0) r.width = change.width;
     if (change.opacity !== undefined) (r.mesh.material as THREE.MeshBasicMaterial).opacity = Math.min(Math.max(change.opacity, 0), 1);
     if (change.visible !== undefined) r.mesh.visible = change.visible;
-    this.dirty = true;
+    this.dirty = this.stale = true;
   }
 
   clearReference(): void {
@@ -363,7 +372,7 @@ export class Viewport implements Projector {
     material.dispose();
     r.mesh.geometry.dispose();
     this.reference = null;
-    this.dirty = true;
+    this.dirty = this.stale = true;
   }
 
   /** Face the camera, at the stored offset along the screen's right and up, scaled to the stored width. */
@@ -392,13 +401,13 @@ export class Viewport implements Projector {
     const right = new THREE.Vector3(1, 0, 0).applyQuaternion(this.camera.quaternion);
     const up = new THREE.Vector3(0, 1, 0).applyQuaternion(this.camera.quaternion);
     this.target.addScaledVector(right, -dxPx * k).addScaledVector(up, dyPx * k);
-    this.dirty = true;
+    this.dirty = this.stale = true;
   }
 
   private orbit(dxPx: number, dyPx: number): void {
     this.theta -= dxPx * 0.008;
     this.phi = THREE.MathUtils.clamp(this.phi - dyPx * 0.008, ...VIEW_LIMITS.phi);
-    this.dirty = true;
+    this.dirty = this.stale = true;
   }
 
   private zoom(deltaY: number, ndcX: number, ndcY: number): void {
@@ -415,7 +424,7 @@ export class Viewport implements Projector {
       const shift = (old - this.orthoSize) / 2;
       this.target.addScaledVector(right, ndcX * aspect * shift).addScaledVector(up, ndcY * shift);
     }
-    this.dirty = true;
+    this.dirty = this.stale = true;
   }
 
   private bindEvents(): void {

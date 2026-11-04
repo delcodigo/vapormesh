@@ -1,10 +1,18 @@
+import type { IndexedImage } from '@/core';
 import { decodeProject, encodeProject, exportObj, ObjFormatError, parseMtl, parseObj, ProjectFormatError, type EditorState } from '@/io';
-import { addMeshesToLayers, type ModelerState } from '@/modeler';
+import { addMeshesToLayers, exportParts, type ModelerState } from '@/modeler';
 import type { DisplaySettings } from '@/render';
 import { downloadBlob } from './download';
+import type { ExportChoices, ExportContext } from './exportDialog';
+import { imageToPng } from './imagePng';
 import type { MtlPromptInfo } from './mtlPrompt';
 
 const EXTENSION = '.vmesh';
+
+interface IndexedImageUse {
+  image: IndexedImage;
+  transparent: boolean;
+}
 
 /** How the file actions reach the parts of the editor that aren't the model: the viewport cameras and so on. */
 export interface EditorBridge {
@@ -22,7 +30,7 @@ export interface FileActions {
   openProject(name: string, data: ArrayBuffer, options?: { untitled?: boolean }): boolean;
   /** Pick an .obj (and optionally its .mtl) and add it to empty layers. */
   importObj(): void;
-  /** Download the model as .obj plus a .mtl of its materials. */
+  /** Ask what to export (which layers or the selection, and which extras), then download the .obj, its .mtl and any texture images. */
   exportObj(): void;
   /** True if the model has changed since it was last saved or loaded. */
   isDirty(): boolean;
@@ -39,6 +47,7 @@ export function createFileActions(
   objInput: HTMLInputElement,
   mtlInput: HTMLInputElement,
   askForMtl: (info: MtlPromptInfo, onPick: () => void, onSkip: () => void) => void,
+  askForExport: (context: ExportContext, onExport: (choices: ExportChoices) => void) => void,
   editor: EditorBridge,
   notify: (message: string, isError?: boolean) => void,
   onLoaded: () => void,
@@ -110,13 +119,53 @@ export function createFileActions(
 
   const baseName = () => fileName.replace(/\.vmesh$/i, '');
 
-  const exportObjFiles = () => {
-    const base = baseName();
-    const { obj, mtl, polygons } = exportObj(state.layers, state.palette, `${base}.mtl`);
-    if (polygons === 0) return notify('Nothing to export: there are no polygons yet', true);
+  const writeObj = async (c: ExportChoices) => {
+    const base = c.name;
+    const parts = exportParts(state, c.scope, c.skipHidden);
+    // textures: every image a written surface uses, saved beside the OBJ and named in the .mtl
+    const textures = new Map<string, string>();
+    const pngs: [string, IndexedImageUse][] = [];
+    if (c.textures) {
+      for (const { mesh } of parts) {
+        for (const s of mesh.surfaces) {
+          if (!s.texture || !mesh.polygons.some((p) => mesh.surfaces[p.surface] === s)) continue;
+          const image = state.images.find((i) => i.name === s.texture);
+          if (!image) continue;
+          if (!textures.has(image.name)) {
+            const file = `${base}_${image.name.trim().replace(/[^\w.-]+/g, '_') || 'texture'}.png`;
+            textures.set(image.name, file);
+            pngs.push([file, { image, transparent: false }]);
+          }
+          if (s.transparent) pngs.find(([, u]) => u.image === image)![1].transparent = true;
+        }
+      }
+    }
+    const { obj, mtl, polygons } = exportObj(parts.map((p) => p.mesh), state.palette, `${base}.mtl`, {
+      materials: c.materials,
+      uvs: c.uvs,
+      triangulate: c.triangulate,
+      scale: c.scale,
+      merge: c.merge,
+      names: parts.map((p) => p.name),
+      textures,
+    });
+    if (polygons === 0) return notify('Nothing to export: there are no polygons in that selection', true);
     downloadBlob(`${base}.obj`, obj, 'text/plain');
-    downloadBlob(`${base}.mtl`, mtl, 'text/plain');
-    notify(`Exported ${base}.obj and ${base}.mtl (${polygons} polygons; textures are not included)`);
+    if (c.materials) downloadBlob(`${base}.mtl`, mtl, 'text/plain');
+    try {
+      for (const [file, { image, transparent }] of pngs) downloadBlob(file, await imageToPng(image, state.palette, transparent), 'image/png');
+    } catch {
+      return notify('Exported the model, but a texture image could not be written', true);
+    }
+    const files = [`${base}.obj`, ...(c.materials ? [`${base}.mtl`] : []), ...pngs.map(([f]) => f)];
+    notify(`Exported ${files.join(', ')} (${polygons} polygons)`);
+  };
+  const exportObjFiles = () => {
+    const filled = state.layers.flatMap((m, i) => (m.polygons.length ? [i] : []));
+    if (filled.length === 0) return notify('Nothing to export: there are no polygons yet', true);
+    const mesh = state.mesh;
+    const selectionCount = state.mode === 'points' ? mesh.polygons.filter((p) => p.points.every((i) => state.selectedPoints.has(i))).length : state.selectedPolygons.size;
+    askForExport({ name: baseName(), filled, active: state.activeLayer, selectionCount }, (choices) => void writeObj(choices));
   };
 
   const MAX_OBJ_BYTES = 50 * 1024 * 1024;

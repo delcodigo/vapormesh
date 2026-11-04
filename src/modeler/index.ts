@@ -30,3 +30,4 @@ export * from './selectTools';
 export * from './cleanup';
 export * from './edit';
 export * from './state';
+export * from './exportScope';

@@ -46,6 +46,7 @@ import {
   createArrayPanel,
   createExtrudePanel,
   createLathePanel,
+  createExportDialog,
   createMtlPrompt,
   setupMenus,
   createPositionPanel,
@@ -71,6 +72,7 @@ import {
 } from '@/ui';
 import {
   defaultDisplay,
+  MeshParts,
   MeshView,
   ShadedView,
   pickPoint,
@@ -195,7 +197,7 @@ app.innerHTML = `
         <button role="menuitem" data-action="save"><span>Save…</span><kbd>Ctrl+S</kbd></button>
         <div class="sep" role="separator"></div>
         <button role="menuitem" data-action="importObj" title="Add an .obj to empty layers. Select its .mtl as well (Ctrl-click) for colours, or you will be asked for it"><span>Import OBJ…</span></button>
-        <button role="menuitem" data-action="exportObj" title="Download the model as .obj and .mtl"><span>Export OBJ…</span></button>
+        <button role="menuitem" data-action="exportObj" title="Download the model, a layer or the selection as .obj, with .mtl and texture images"><span>Export OBJ…</span></button>
       </div>
     </span><span class="menu">Modeler</span><span class="menu">Layout</span><span class="layers">${Array.from({ length: LAYER_COUNT }, (_, i) => `<button class="layer" data-layer="${i}" title="Layer ${i + 1}"></button>`).join('')}</span></div>
   <div class="workspace">
@@ -435,7 +437,7 @@ const editorBridge: EditorBridge = {
     for (const { vp } of viewports) vp.resetView();
   },
 };
-const files = createFileActions(state, display, app.querySelector<HTMLInputElement>('#file-input')!, app.querySelector<HTMLInputElement>('#obj-input')!, app.querySelector<HTMLInputElement>('#mtl-input')!, createMtlPrompt(document.body), editorBridge, notify, showViewMode, () => fitAll());
+const files = createFileActions(state, display, app.querySelector<HTMLInputElement>('#file-input')!, app.querySelector<HTMLInputElement>('#obj-input')!, app.querySelector<HTMLInputElement>('#mtl-input')!, createMtlPrompt(document.body), createExportDialog(document.body), editorBridge, notify, showViewMode, () => fitAll());
 
 /** Centre every view on the whole model and zoom to show all of it; with nothing to show, back to the default cameras. */
 function fitAll(): void {
@@ -655,6 +657,7 @@ function boxSelect(vp: Viewport, i: DragInfo): void {
   state.applySelection(ids, i.ctrl ? 'remove' : i.shift ? 'add' : 'replace');
 }
 
+const meshParts = new MeshParts(state);
 const viewports = [...document.querySelectorAll<HTMLCanvasElement>('.viewport canvas')].map((c, i) => {
   const vp = new Viewport(c, VIEWS[i]![0]);
   const sideMenu = c.parentElement!.querySelector<HTMLSelectElement>('select.side');
@@ -662,7 +665,7 @@ const viewports = [...document.querySelectorAll<HTMLCanvasElement>('.viewport ca
     vp.setSide(sideMenu.value as ViewSide);
     sideMenu.blur(); // keep the tool hotkeys working
   });
-  const view = new MeshView(state);
+  const view = new MeshView(state, meshParts);
   vp.scene.add(view.group);
   const shaded = vp.kind === 'perspective' ? new ShadedView(state, display.light) : null;
   if (shaded) {
@@ -705,11 +708,19 @@ const viewports = [...document.querySelectorAll<HTMLCanvasElement>('.viewport ca
 
 state.changed();
 
+// Nothing is drawn unless something changed: the model or selection, the display and light settings, or a viewport's camera.
+let drawn = '';
 function frame() {
+  const signature = `${state.version}|${hideHidden}|${JSON.stringify(display)}`;
+  const stale = signature !== drawn;
+  drawn = signature;
   for (const { vp, view, shaded } of viewports) {
-    view.update(hideHidden);
-    vp.palette = state.palette;
-    if (shaded && display.mode !== 'wire') shaded.update();
+    if (stale) {
+      view.update(hideHidden);
+      vp.palette = state.palette;
+      if (shaded && display.mode !== 'wire') shaded.update();
+      vp.invalidate();
+    }
     vp.resize();
     vp.render();
   }

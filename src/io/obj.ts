@@ -1,3 +1,4 @@
+import { earClip } from '@/modeler/triangulate';
 import { defaultSurface, Mesh, nearestIndex, paletteColor, type Palette, type Surface, type UV, type Vec3 } from '@/core';
 
 /**
@@ -6,7 +7,7 @@ import { defaultSurface, Mesh, nearestIndex, paletteColor, type Palette, type Su
  * bottom-left one. Surfaces travel as a companion .mtl file: the colour and shininess in the standard fields, everything else
  * (diffuse, luminosity, smoothing angle, double-sided, the texture's name) in a `# vapormesh {...}` comment other tools skip.
  * Smoothing is the OBJ's own `s` lines. Texture images are not written: an OBJ can only point at an image file and the project
- * keeps its images inside the .vmesh.
+ * keeps its images inside the .vmesh (the export dialog can write them as .png files beside the OBJ).
  */
 export class ObjFormatError extends Error {}
 
@@ -29,13 +30,31 @@ export interface ObjExport {
   polygons: number;
 }
 
+export interface ObjExportOptions {
+  /** Write materials (`usemtl` lines and the .mtl). Default true. */
+  materials?: boolean;
+  /** Write texture coordinates. Default true. */
+  uvs?: boolean;
+  /** Split every polygon into triangles. Default false: n-gons stay n-gons. */
+  triangulate?: boolean;
+  /** Multiplies every coordinate. Default 1. */
+  scale?: number;
+  /** Put everything in one object named `Model` instead of one per layer. Default false. */
+  merge?: boolean;
+  /** Object names, one per mesh passed in; default `Layer_1`, `Layer_2`, ... */
+  names?: readonly string[];
+  /** Image name -> the file it was saved as. Surfaces with a texture in this map get a `map_Kd` line. */
+  textures?: ReadonlyMap<string, string>;
+}
+
 /**
- * Write the non-empty layers as OBJ objects (`o Layer_1`, ...) and their surfaces as materials. `mtlName` is the file name the
- * OBJ will refer to. Points are shared within a layer, so the model stays welded; polygons keep their order and n-gons stay
- * n-gons.
+ * Write the non-empty meshes (normally layers) as OBJ objects (`o Layer_1`, ...) and their surfaces as materials. `mtlName` is
+ * the file name the OBJ will refer to. Points are shared within a mesh, so the model stays welded; polygons keep their order and
+ * n-gons stay n-gons unless `triangulate` is set.
  */
-export function exportObj(layers: readonly Mesh[], palette: Palette, mtlName: string): ObjExport {
-  const lines: string[] = ['# VaporMesh OBJ export', `mtllib ${mtlName}`];
+export function exportObj(layers: readonly Mesh[], palette: Palette, mtlName: string, options: ObjExportOptions = {}): ObjExport {
+  const { materials: withMaterials = true, uvs: withUvs = true, triangulate = false, scale = 1, merge = false, names, textures } = options;
+  const lines: string[] = ['# VaporMesh OBJ export', ...(withMaterials ? [`mtllib ${mtlName}`] : [])];
   const materials: string[] = ['# VaporMesh materials'];
   const named = new Map<string, string>(); // a surface's full description -> its material name
   const used = new Set<string>();
@@ -60,7 +79,9 @@ export function exportObj(layers: readonly Mesh[], palette: Palette, mtlName: st
     // what the standard fields cannot say, in a comment that every other tool ignores
     const extras = { diffuse: s.diffuse, luminosity: s.luminosity, specular: s.specular, glossiness: s.glossiness, smoothingAngle: s.smoothingAngle, doubleSided: s.doubleSided, texture: s.texture, wrap: s.wrap, transparent: s.transparent };
     materials.push(`# vapormesh ${JSON.stringify(extras)}`);
-    if (s.texture) materials.push(`# texture: ${s.texture} (images are not exported; they live in the .vmesh)`);
+    const file = s.texture ? textures?.get(s.texture) : undefined;
+    if (file) materials.push(`map_Kd ${file}`);
+    else if (s.texture) materials.push(`# texture: ${s.texture} (not exported)`);
     return name;
   };
   const uvOf = ([u, v]: UV): number => {
@@ -75,29 +96,35 @@ export function exportObj(layers: readonly Mesh[], palette: Palette, mtlName: st
   };
 
   const body: string[] = [];
+  if (merge) body.push('o Model');
   layers.forEach((layer, li) => {
     if (layer.polygons.length === 0 && layer.points.length === 0) return;
-    body.push(`o Layer_${li + 1}`);
-    for (const p of layer.points) body.push(`v ${number(p[0])} ${number(p[1])} ${number(p[2])}`);
+    if (!merge) body.push(`o ${token(names?.[li] ?? `Layer_${li + 1}`)}`);
+    for (const p of layer.points) body.push(`v ${number(p[0] * scale)} ${number(p[1] * scale)} ${number(p[2] * scale)}`);
     let material: string | null = null;
     let smooth: boolean | null = null;
     for (const poly of layer.polygons) {
       const surface = layer.surfaces[poly.surface] ?? defaultSurface();
-      const name = materialOf(surface);
-      if (name !== material) body.push(`usemtl ${name}`);
+      if (withMaterials) {
+        const name = materialOf(surface);
+        if (name !== material) body.push(`usemtl ${name}`);
+        material = name;
+      }
       if (surface.smoothing !== smooth) body.push(surface.smoothing ? 's 1' : 's off');
-      material = name;
       smooth = surface.smoothing;
-      const corners = poly.points.map((p, i) => {
-        const v = base + p + 1;
-        return poly.uvs?.[i] ? `${v}/${uvOf(poly.uvs[i]!)}` : String(v);
-      });
-      body.push(`f ${corners.join(' ')}`);
-      polygons++;
+      const corner = (i: number) => {
+        const v = base + poly.points[i]! + 1;
+        return withUvs && poly.uvs?.[i] ? `${v}/${uvOf(poly.uvs[i]!)}` : String(v);
+      };
+      const loops: number[][] = triangulate && poly.points.length > 3 ? earClip(poly.points.map((p) => layer.points[p]!)).map((t) => [...t]) : [poly.points.map((_, i) => i)];
+      for (const loop of loops) {
+        body.push(`f ${loop.map(corner).join(' ')}`);
+        polygons++;
+      }
     }
     base += layer.points.length;
   });
-  return { obj: [...lines, ...uvLines, ...body].join('\n') + '\n', mtl: materials.join('\n') + '\n', polygons };
+  return { obj: [...lines, ...uvLines, ...body].join('\n') + '\n', mtl: withMaterials ? materials.join('\n') + '\n' : '', polygons };
 }
 
 // --- import ----------------------------------------------------------------------------------------------------------
