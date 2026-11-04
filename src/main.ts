@@ -196,10 +196,20 @@ app.innerHTML = `
         <button role="menuitem" data-action="load"><span>Load…</span><kbd>Ctrl+O</kbd></button>
         <button role="menuitem" data-action="save"><span>Save…</span><kbd>Ctrl+S</kbd></button>
         <div class="sep" role="separator"></div>
-        <button role="menuitem" data-action="importObj" title="Add an .obj to empty layers. Select its .mtl as well (Ctrl-click) for colours, or you will be asked for it"><span>Import OBJ…</span></button>
-        <button role="menuitem" data-action="importGltf" title="Add a .glb or .gltf to empty layers. Ctrl-click to pick its .bin and pictures too, if it has them"><span>Import glTF…</span></button>
-        <button role="menuitem" data-action="exportGltf" title="Download the model, a layer or the selection as .glb or .gltf, with materials and embedded textures"><span>Export glTF…</span></button>
-        <button role="menuitem" data-action="exportObj" title="Download the model, a layer or the selection as .obj, with .mtl and texture images"><span>Export OBJ…</span></button>
+        <div class="submenu">
+          <button role="menuitem" class="subtitle" aria-haspopup="menu" aria-expanded="false"><span>Import</span><kbd>▸</kbd></button>
+          <div class="dropdown sub" role="menu" hidden>
+            <button role="menuitem" data-action="importObj" title="Add an .obj to empty layers. Select its .mtl as well (Ctrl-click) for colours, or you will be asked for it"><span>Wavefront OBJ…</span></button>
+            <button role="menuitem" data-action="importGltf" title="Add a .glb or .gltf to empty layers. Ctrl-click to pick its .bin and pictures too, if it has them"><span>glTF…</span></button>
+          </div>
+        </div>
+        <div class="submenu">
+          <button role="menuitem" class="subtitle" aria-haspopup="menu" aria-expanded="false"><span>Export</span><kbd>▸</kbd></button>
+          <div class="dropdown sub" role="menu" hidden>
+            <button role="menuitem" data-action="exportObj" title="Download the model, a layer or the selection as .obj, with .mtl and texture images"><span>Wavefront OBJ…</span></button>
+            <button role="menuitem" data-action="exportGltf" title="Download the model, a layer or the selection as .glb or .gltf, with materials and embedded textures"><span>glTF…</span></button>
+          </div>
+        </div>
       </div>
     </span><span class="menu">Modeler</span><span class="menu">Layout</span><span class="layers">${Array.from({ length: LAYER_COUNT }, (_, i) => `<button class="layer" data-layer="${i}" title="Layer ${i + 1}"></button>`).join('')}</span></div>
   <div class="workspace">
