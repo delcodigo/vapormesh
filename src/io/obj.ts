@@ -153,7 +153,7 @@ export interface ObjMaterial {
 const isNumber = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
 
 /** The surface fields of a `# vapormesh {...}` comment that are well-formed; anything else in it is ignored. */
-function readExtras(json: string): Partial<Surface> {
+export function readExtras(json: string): Partial<Surface> {
   let raw: Record<string, unknown>;
   try {
     raw = JSON.parse(json) as Record<string, unknown>;

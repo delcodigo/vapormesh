@@ -62,7 +62,7 @@ export interface ImportPlacement {
  * into the last layer used (or the active layer, if there was no empty one). The imported geometry is added next to what is
  * already there and nothing is replaced.
  */
-export function addMeshesToLayers(state: ModelerState, groups: readonly { name: string; mesh: Mesh }[]): ImportPlacement {
+export function addMeshesToLayers(state: ModelerState, groups: readonly { name: string; mesh: Mesh }[], format = 'OBJ'): ImportPlacement {
   const empty = Array.from({ length: LAYER_COUNT }, (_, i) => i).filter((i) => state.layers[i]!.points.length === 0);
   const entries: { mesh: Mesh; layer: number }[] = [];
   let merged = 0;
@@ -72,6 +72,6 @@ export function addMeshesToLayers(state: ModelerState, groups: readonly { name: 
     entries.push({ mesh: group.mesh, layer });
   });
   if (entries.length === 0) return { layers: [], merged: 0 };
-  state.execute(new AddMeshesCommand(state, entries, groups.length === 1 ? 'Import OBJ' : `Import OBJ (${groups.length} objects)`));
+  state.execute(new AddMeshesCommand(state, entries, groups.length === 1 ? `Import ${format}` : `Import ${format} (${groups.length} objects)`));
   return { layers: [...new Set(entries.map((e) => e.layer))], merged };
 }

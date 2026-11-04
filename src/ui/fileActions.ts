@@ -1,9 +1,9 @@
-import type { IndexedImage } from '@/core';
-import { decodeProject, encodeProject, exportObj, ObjFormatError, parseMtl, parseObj, ProjectFormatError, type EditorState } from '@/io';
-import { addMeshesToLayers, exportParts, type ModelerState } from '@/modeler';
+import { convertToIndexed, nearestValidSize, type IndexedImage, type Mesh } from '@/core';
+import { decodeProject, encodeProject, exportGltf, exportObj, GltfFormatError, parseGltf, ObjFormatError, parseMtl, parseObj, ProjectFormatError, type EditorState } from '@/io';
+import { AddImageCommand, addMeshesToLayers, exportParts, uniqueImageName, type ModelerState } from '@/modeler';
 import type { DisplaySettings } from '@/render';
 import { downloadBlob } from './download';
-import type { ExportChoices, ExportContext } from './exportDialog';
+import type { ExportChoices, ExportContext, ExportFormat } from './exportDialog';
 import { imageToPng } from './imagePng';
 import type { MtlPromptInfo } from './mtlPrompt';
 
@@ -32,6 +32,10 @@ export interface FileActions {
   importObj(): void;
   /** Ask what to export (which layers or the selection, and which extras), then download the .obj, its .mtl and any texture images. */
   exportObj(): void;
+  /** Pick a .glb or .gltf (and any .bin or pictures it points at) and add it to empty layers. */
+  importGltf(): void;
+  /** Ask what to export, then download a .glb or .gltf. */
+  exportGltf(): void;
   /** True if the model has changed since it was last saved or loaded. */
   isDirty(): boolean;
 }
@@ -45,9 +49,10 @@ export function createFileActions(
   display: DisplaySettings,
   input: HTMLInputElement,
   objInput: HTMLInputElement,
+  gltfInput: HTMLInputElement,
   mtlInput: HTMLInputElement,
   askForMtl: (info: MtlPromptInfo, onPick: () => void, onSkip: () => void) => void,
-  askForExport: (context: ExportContext, onExport: (choices: ExportChoices) => void) => void,
+  askForExport: (format: ExportFormat, context: ExportContext, onExport: (choices: ExportChoices) => void) => void,
   editor: EditorBridge,
   notify: (message: string, isError?: boolean) => void,
   onLoaded: () => void,
@@ -119,6 +124,48 @@ export function createFileActions(
 
   const baseName = () => fileName.replace(/\.vmesh$/i, '');
 
+  /** The PNG bytes of every image a written surface uses, by image name; transparent where a Transparent surface uses it. */
+  const texturePngs = async (parts: { mesh: Mesh }[]): Promise<Map<string, Uint8Array>> => {
+    const used = new Map<string, boolean>(); // image name -> some surface using it is Transparent
+    for (const { mesh } of parts) {
+      for (const poly of mesh.polygons) {
+        const s = mesh.surfaces[poly.surface];
+        if (s?.texture) used.set(s.texture, (used.get(s.texture) ?? false) || s.transparent);
+      }
+    }
+    const out = new Map<string, Uint8Array>();
+    for (const [name, transparent] of used) {
+      const image = state.images.find((i) => i.name === name);
+      if (image) out.set(name, new Uint8Array(await (await imageToPng(image, state.palette, transparent)).arrayBuffer()));
+    }
+    return out;
+  };
+  const writeGltf = async (c: ExportChoices) => {
+    const parts = exportParts(state, c.scope, c.skipHidden);
+    if (parts.length === 0) return notify('Nothing to export: there are no polygons in that selection', true);
+    let images: Map<string, Uint8Array> | undefined;
+    try {
+      if (c.materials && c.textures) images = await texturePngs(parts);
+    } catch {
+      return notify('A texture image could not be written', true);
+    }
+    const { bytes, binary, triangles } = exportGltf(parts.map((p) => p.mesh), state.palette, {
+      binary: c.binary,
+      materials: c.materials,
+      uvs: c.uvs,
+      normals: c.normals,
+      scale: c.scale,
+      merge: c.merge,
+      names: parts.map((p) => p.name),
+      unlit: c.unlit,
+      nearest: c.nearest,
+      ...(images && { images }),
+    });
+    const file = `${c.name}${binary ? '.glb' : '.gltf'}`;
+    downloadBlob(file, bytes as BlobPart, binary ? 'model/gltf-binary' : 'model/gltf+json');
+    notify(`Exported ${file} (${triangles} triangles${images?.size ? `, ${images.size} textures` : ''})`);
+  };
+
   const writeObj = async (c: ExportChoices) => {
     const base = c.name;
     const parts = exportParts(state, c.scope, c.skipHidden);
@@ -160,12 +207,12 @@ export function createFileActions(
     const files = [`${base}.obj`, ...(c.materials ? [`${base}.mtl`] : []), ...pngs.map(([f]) => f)];
     notify(`Exported ${files.join(', ')} (${polygons} polygons)`);
   };
-  const exportObjFiles = () => {
+  const exportFiles = (format: ExportFormat) => {
     const filled = state.layers.flatMap((m, i) => (m.polygons.length ? [i] : []));
     if (filled.length === 0) return notify('Nothing to export: there are no polygons yet', true);
     const mesh = state.mesh;
     const selectionCount = state.mode === 'points' ? mesh.polygons.filter((p) => p.points.every((i) => state.selectedPoints.has(i))).length : state.selectedPolygons.size;
-    askForExport({ name: baseName(), filled, active: state.activeLayer, selectionCount }, (choices) => void writeObj(choices));
+    askForExport(format, { name: baseName(), filled, active: state.activeLayer, selectionCount }, (choices) => void (format === 'obj' ? writeObj(choices) : writeGltf(choices)));
   };
 
   const MAX_OBJ_BYTES = 50 * 1024 * 1024;
@@ -224,5 +271,88 @@ export function createFileActions(
     await importObjText(objFile.name, text, mtlFile);
   });
 
-  return { newProject, save, load, openProject, importObj: () => objInput.click(), exportObj: exportObjFiles, isDirty };
+  // --- glTF import ---
+
+  /** A picture from inside a glTF as an indexed image in the project palette; texels that were see-through become colour 0. */
+  const decodeTexture = async (bytes: Uint8Array, mime: string, name: string, transparent: boolean): Promise<IndexedImage> => {
+    const bitmap = await createImageBitmap(new Blob([bytes as BlobPart], { type: mime }), { premultiplyAlpha: 'none' });
+    try {
+      const canvas = document.createElement('canvas');
+      canvas.width = bitmap.width;
+      canvas.height = bitmap.height;
+      const ctx = canvas.getContext('2d', { willReadFrequently: true })!;
+      ctx.drawImage(bitmap, 0, 0);
+      const src = { width: bitmap.width, height: bitmap.height, data: ctx.getImageData(0, 0, bitmap.width, bitmap.height).data };
+      const width = nearestValidSize(src.width);
+      const height = nearestValidSize(src.height);
+      const image = convertToIndexed(src, { name, width, height, palette: state.palette, resample: 'nearest', match: 'nearest' });
+      if (transparent) {
+        const pixels = new Uint8Array(image.pixels);
+        for (let y = 0; y < height; y++) {
+          for (let x = 0; x < width; x++) {
+            const alpha = src.data[((Math.min(src.height - 1, Math.floor(((y + 0.5) * src.height) / height)) * src.width) + Math.min(src.width - 1, Math.floor(((x + 0.5) * src.width) / width))) * 4 + 3]!;
+            if (alpha < 128) pixels[y * width + x] = 0;
+          }
+        }
+        return { ...image, pixels };
+      }
+      return image;
+    } finally {
+      bitmap.close();
+    }
+  };
+
+  const importGltfFiles = async (files: File[]) => {
+    const main = files.find((f) => /\.(glb|gltf)$/i.test(f.name));
+    if (!main) return notify('Pick a .glb or .gltf file (and its .bin and pictures too, if it has them)', true);
+    if (main.size > MAX_OBJ_BYTES) return notify(`${main.name} is too large (over 50 MB)`, true);
+    try {
+      const others = new Map<string, Uint8Array>();
+      for (const f of files) if (f !== main && f.size <= MAX_OBJ_BYTES) others.set(f.name, new Uint8Array(await f.arrayBuffer()));
+      const parsed = parseGltf(new Uint8Array(await main.arrayBuffer()), state.palette, (uri) => others.get(uri));
+      // pictures first: each becomes a project image, named so it cannot clash with one already there
+      const renamed = new Map<string, string | null>();
+      const added: IndexedImage[] = [];
+      let failed = 0;
+      for (const image of parsed.images) {
+        try {
+          const name = uniqueImageName([...state.images, ...added], image.name);
+          const indexed = await decodeTexture(image.bytes, image.mime, name, image.transparent);
+          added.push(indexed);
+          renamed.set(image.name, name);
+        } catch {
+          failed++;
+          renamed.set(image.name, null);
+        }
+      }
+      for (const { mesh } of parsed.groups) {
+        for (const s of mesh.surfaces) {
+          if (s.texture) s.texture = renamed.get(s.texture) ?? null;
+          if (!s.texture) s.transparent = false;
+        }
+      }
+      for (const image of added) state.execute(new AddImageCommand(state, image));
+      const placed = addMeshesToLayers(state, parsed.groups, 'glTF');
+      onImported();
+      const count = parsed.groups.reduce((n, g) => n + g.mesh.polygons.length, 0);
+      const where = placed.layers.length === 1 ? `layer ${placed.layers[0]! + 1}` : `layers ${placed.layers.map((l) => l + 1).join(', ')}`;
+      const notes = [
+        added.length ? `${added.length} textures added to Images` : '',
+        failed ? `${failed} textures could not be read` : '',
+        parsed.skippedTriangles ? `${parsed.skippedTriangles} degenerate triangles skipped` : '',
+        parsed.ignored.length ? `${parsed.ignored.join(', ')} ignored` : '',
+        placed.merged ? `${placed.merged} objects merged for lack of empty layers` : '',
+      ].filter(Boolean);
+      notify(`Imported ${main.name}: ${count} triangles into ${where}${notes.length ? ` (${notes.join('; ')})` : ''}`);
+    } catch (err) {
+      notify(`Could not import ${main.name}: ${err instanceof GltfFormatError ? err.message : 'unexpected error'}`, true);
+    }
+  };
+  gltfInput.addEventListener('change', () => {
+    const files = [...(gltfInput.files ?? [])];
+    gltfInput.value = '';
+    void importGltfFiles(files);
+  });
+
+  return { newProject, save, load, openProject, importObj: () => objInput.click(), exportObj: () => exportFiles('obj'), importGltf: () => gltfInput.click(), exportGltf: () => exportFiles('gltf'), isDirty };
 }

@@ -37,7 +37,7 @@ Status of each item: **Decided** (by the author), **Proposed** (a default, chang
 
 | Tool | Export |
 |------|--------|
-| Modeler, Animator | glTF (.glb) with UVs, surfaces and animation; OBJ as a fallback (done: geometry, UVs, surface settings; no texture images) |
+| Modeler, Animator | glTF (.glb) with UVs, surfaces and animation; OBJ as a fallback (done: geometry, UVs, surface settings; textures as PNGs). glTF done for static models (export and import, textures embedded); animation waits for the Animator |
 | Texture editor | Indexed PNG, plus the palette as .gpl and .act |
 | Layout | WebM or MP4 video, plus PNG sequences |
 | Tracker | The module itself, plus a WAV render |
@@ -79,7 +79,7 @@ Next, in this order, until the Modeler can build a prop or a character:
 Then:
 
 2. Texture editor: pixel painting on indexed images (the palette editor is already done).
-3. glTF export, so assets can be tried in Unity early.
+3. glTF export, so assets can be tried in Unity early (done, static models, ahead of this order at the author's request).
 4. Layout: camera, lights, keyframes, then video and PNG export.
 5. Animator.
 6. Tracker, any time.

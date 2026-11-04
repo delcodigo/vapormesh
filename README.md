@@ -21,7 +21,7 @@ The **Modeler** is the part that exists. The rest of the plan is in [`docs/SPEC.
 | Look | A retro Shaded view: low resolution, nearest-neighbour upscaling, ordered dither, mapped to the project palette; the light's direction can be set or switched off (Retro… panel) |
 | Projects | Save and load `.vmesh` files, with undo for everything ([format](docs/FORMAT.md)). Import and export Wavefront `.obj` (with a `.mtl` of colours) |
 
-Not yet: smooth shift (the rest of Multiply), the texture painter, glTF export, Layout and cutscenes,
+Not yet: smooth shift (the rest of Multiply), the texture painter, glTF animation, Layout and cutscenes,
 the animator, the tracker.
 
 ## The panels
@@ -50,11 +50,13 @@ Which layers are hidden is saved in the project.
 
 **Export OBJ** asks what to write, starting with the file name (the `.obj` refers to the `.mtl` by it, so name it here rather than renaming files afterwards). *What*: all layers, visible layers, the active layer, the selection of the active layer (selected polygons, or in Point mode the polygons whose points are all selected), or any layers you tick; optionally leaving out hidden polygons. *Geometry*: one object or one per layer, triangulated, and a scale. *Surfaces*: UVs, materials (`.mtl`) and texture images (`.png`, only those the written surfaces use, named in the `.mtl` with `map_Kd`; colour 0 is see-through for Transparent surfaces). The dialog remembers its choices until the page is closed.
 
+**glTF** (`.glb`, or a self-contained `.gltf`): **Export glTF…** has the same *what to export* choices and file name as OBJ, plus: file type; *Normals* (flat or smoothed per surface); *Materials*; *Texture images* (embedded PNGs); *Unlit* (`KHR_materials_unlit`, so the engine shows colours and textures as drawn); *Crisp texels* (NEAREST filtering, on by default); *UVs*, *one node* and *scale*. Always triangles. Each layer is a node and each surface a primitive and a material: colour, emissive (luminosity) and roughness (from specular and glossiness) in the standard fields, and every VaporMesh surface setting in the material's `extras`, so a model re-imported into VaporMesh comes back with its surfaces intact. **Import glTF…** reads `.glb` and `.gltf` (Ctrl-click to pick the `.bin` and pictures too when they are separate files): each node with a mesh goes to an empty layer with its transform applied and its points welded; materials become surfaces (colour matched to your palette unless the file came from VaporMesh); base-colour textures are converted to the palette at the nearest valid size and added to Images, and cut-out (`MASK`/`BLEND`) textures become Transparent surfaces. Animations, skins, cameras and Draco/meshopt-compressed files are not read.
+
 New, Load, Save, Import OBJ and Export OBJ are in the **File** menu in the menu bar (`Ctrl+O` and `Ctrl+S` still work).
 
 **OBJ** keeps points shared, n-gons, UVs and one material per surface: its colour and shininess, smoothing (the OBJ's own `s` lines) and the rest of the surface settings (diffuse, luminosity, smoothing angle, double-sided, texture name), which go in a `# vapormesh` comment in the `.mtl` that other tools skip. Each layer is an object: exporting writes
 `name.obj` and `name.mtl`; importing puts each object into an empty layer, and picks up colours from the `.mtl`: select both files together (Ctrl-click), or pick just the `.obj` and the app asks
-for the `.mtl` it names, since a web page cannot open it by itself. Without it, surfaces come in uncoloured. Texture images can be written as `.png` files beside the OBJ (see **Export OBJ** below); glTF export, later, will carry them inside the file. From other tools, `s` groups become smooth surfaces and the `.mtl` colour is matched to your palette. Choosing a tool with its key shows its tab, and the last tab is remembered.
+for the `.mtl` it names, since a web page cannot open it by itself. Without it, surfaces come in uncoloured. Texture images can be written as `.png` files beside the OBJ (see **Export OBJ** below); glTF export carries them inside the file. From other tools, `s` groups become smooth surfaces and the `.mtl` colour is matched to your palette. Choosing a tool with its key shows its tab, and the last tab is remembered.
 
 ## Keys
 
