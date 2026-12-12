@@ -9,7 +9,7 @@ export interface CutPlane {
 
 export interface KnifeOptions {
   /**
-   * Do not share the points on the cut between the two sides: the part on the plane's positive side gets copies of them,
+   * Give each side its own points on the cut: the part on the plane's positive side gets copies of them,
    * so the halves come apart there (the copies sit exactly on the originals until you move one side).
    */
   separate: boolean;
